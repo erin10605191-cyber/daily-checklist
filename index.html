@@ -71,7 +71,7 @@
   .note-label{ font-size:15px; color:var(--text); white-space:nowrap; padding-top:12px; }
   .note-input{ flex:1; min-width:0; font-size:17px; min-height:48px; resize:vertical; }
   .item.is-no .note-label{ color:var(--red); }
-  .item.is-no .note-input{ border-color:var(--red); }
+  .item.is-no .item-note .note-input{ border-color:var(--red); }
   .empty{ color:var(--text); font-size:17px; padding:26px 0; border-bottom:1px solid var(--line); }
 
   .btnrow{ margin-top:18px; display:flex; gap:10px; flex-wrap:wrap; }
@@ -112,6 +112,14 @@
     cursor:pointer; background:transparent; border:2px solid var(--yellow); color:var(--text); }
   .restore-btn:hover{ background:var(--yellow); color:#0a0a0a; }
   .tab{ font-size:17px; }
+  .item-follow{ margin:10px 0 0 40px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; }
+  .follow-top{ display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:8px; }
+  .follow-top select{ font-size:16px; padding:6px 10px; }
+  .follow-input{ display:block; width:100%; font-size:17px; min-height:48px; resize:vertical; }
+  .item-follow.st-pending{ border-color:var(--red); }
+  .item-follow.st-doing{ border-color:var(--yellow); }
+  .item-follow.st-done{ border-color:var(--green); }
+  .all-follow{ font-size:16px; color:var(--yellow); white-space:pre-wrap; word-break:break-word; margin-top:2px; }
   @media (max-width:520px){
     body{ font-size:18px; }
     h1{ font-size:26px; }
@@ -120,13 +128,14 @@
     .item-note{ margin-left:0; flex-direction:column; gap:4px; }
     .note-label{ padding-top:0; }
     .note-input{ width:100%; }
+    .item-follow{ margin-left:0; }
   }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>每日主管確認表</h1>
-  <p class="sub">選好日期，填上今天要確認的項目；主管打開同一個網址，逐項勾「可 / 否」，勾「否」請在該項備註寫原因。回覆會同步儲存到雲端，當作紀錄。</p>
+  <p class="sub">選好日期，填上今天要確認的項目；主管打開同一個網址，逐項勾「可 / 否」，勾「否」請在該項備註寫原因。主管若用其他方式回覆，可在「後續處理」自行記錄。回覆會同步儲存到雲端，當作紀錄。</p>
 
   <div class="setup-banner" id="setupBanner">
     ⚠️ 尚未設定 Firebase：請打開 checklist.html 原始碼，找到 <code>firebaseConfig</code>，
@@ -189,6 +198,13 @@
         <option value="yes">可</option>
         <option value="no">否</option>
         <option value="none">未回覆</option>
+      </select>
+      <select id="allStatus">
+        <option value="all">全部處理狀態</option>
+        <option value="pending">待處理</option>
+        <option value="doing">處理中</option>
+        <option value="done">已完成</option>
+        <option value="unset">未設定</option>
       </select>
     </div>
     <p class="hint" id="allCount">載入中…</p>
@@ -266,6 +282,26 @@ function loadLocal(d){
   return null;
 }
 
+const STATUS_OPTIONS = [['', '未設定'], ['pending', '待處理'], ['doing', '處理中'], ['done', '已完成']];
+const VIA_OPTIONS = ['', '口頭', '電話', 'LINE', 'Email', '其他'];
+// 後續處理欄位；舊資料沒有這些欄位時一律補空字串。
+function followOf(x){
+  return {
+    status: STATUS_OPTIONS.some(o => o[0] === x.status) ? x.status : '',
+    via: x.via || '',
+    follow: x.follow || ''
+  };
+}
+function statusLabel(v){ const o = STATUS_OPTIONS.find(o => o[0] === v); return o ? o[1] : '未設定'; }
+function replyLabel(it){ return it.choice ? choiceLabel(it.choice) : (it.via ? '其他方式回覆' : '未回覆'); }
+function followText(it){
+  const parts = [];
+  if(it.via) parts.push('回覆方式：' + it.via);
+  if(it.status) parts.push('狀態：' + statusLabel(it.status));
+  if(it.follow) parts.push('處理說明：' + it.follow);
+  return parts.join('｜');
+}
+
 function normalize(data){
   const items = Array.isArray(data && data.items) ? data.items : [];
   return {
@@ -273,13 +309,14 @@ function normalize(data){
       id: it.id || uid(),
       text: it.text || '',
       choice: (it.choice === 'yes' || it.choice === 'no') ? it.choice : null,
-      note: it.note || ''
+      note: it.note || '',
+      ...followOf(it)
     })),
     remarks: (data && data.remarks) || '',
     deleted: (Array.isArray(data && data.deleted) ? data.deleted : []).map(x => ({
       id: x.id || uid(), text: x.text || '',
       choice: (x.choice === 'yes' || x.choice === 'no') ? x.choice : null,
-      note: x.note || '', deletedAt: x.deletedAt || 0
+      note: x.note || '', ...followOf(x), deletedAt: x.deletedAt || 0
     }))
   };
 }
@@ -358,7 +395,36 @@ function buildItem(it, idx){
   noteInput.addEventListener('input', () => { it.note = noteInput.value; queueSave(); });
   noteRow.appendChild(noteLabel); noteRow.appendChild(noteInput);
 
-  wrap.appendChild(head); wrap.appendChild(noteRow);
+  const followBox = document.createElement('div');
+  const followClass = () => 'item-follow' + (it.status ? ' st-' + it.status : '');
+  followBox.className = followClass();
+  const followTop = document.createElement('div');
+  followTop.className = 'follow-top';
+  const followLabel = document.createElement('span');
+  followLabel.className = 'note-label';
+  followLabel.style.paddingTop = '0';
+  followLabel.textContent = '後續處理';
+  function makeSelect(key, options){
+    const sel = document.createElement('select');
+    sel.dataset.key = it.id + ':' + key;
+    sel.setAttribute('aria-label', key === 'via' ? '回覆方式' : '處理狀態');
+    options.forEach(([value, label]) => sel.add(new Option(label, value)));
+    sel.value = it[key] || '';
+    sel.addEventListener('change', () => { it[key] = sel.value; followBox.className = followClass(); queueSave(true); });
+    return sel;
+  }
+  const viaSel = makeSelect('via', VIA_OPTIONS.map(v => [v, v || '回覆方式…']));
+  const statusSel = makeSelect('status', STATUS_OPTIONS.map(([v, l]) => [v, v ? l : '處理狀態…']));
+  const followInput = document.createElement('textarea');
+  followInput.className = 'note-input follow-input';
+  followInput.value = it.follow || '';
+  followInput.placeholder = '記錄主管回覆內容與處理情形';
+  followInput.dataset.key = it.id + ':follow';
+  followInput.addEventListener('input', () => { it.follow = followInput.value; queueSave(); });
+  followTop.appendChild(followLabel); followTop.appendChild(viaSel); followTop.appendChild(statusSel);
+  followBox.appendChild(followTop); followBox.appendChild(followInput);
+
+  wrap.appendChild(head); wrap.appendChild(noteRow); wrap.appendChild(followBox);
 
   yesBtn.addEventListener('click', () => { it.choice = (it.choice === 'yes') ? null : 'yes'; render(); queueSave(true); });
   noBtn.addEventListener('click', () => {
@@ -373,9 +439,9 @@ function buildItem(it, idx){
   delBtn.addEventListener('click', () => {
     const label = (it.text || '').trim() || '（空白項目）';
     if(!confirm('確定要刪除第 ' + (idx+1) + ' 項嗎？\n\n「' + label + '」\n\n刪除後可在「刪除紀錄」分頁還原。')) return;
-    if((it.text || '').trim() || it.note || it.choice){
+    if((it.text || '').trim() || it.note || it.choice || it.status || it.via || it.follow){
       state.deleted = state.deleted || [];
-      state.deleted.push({ id: it.id, text: it.text, choice: it.choice, note: it.note, deletedAt: Date.now() });
+      state.deleted.push({ id: it.id, text: it.text, choice: it.choice, note: it.note, ...followOf(it), deletedAt: Date.now() });
     }
     state.items = state.items.filter(x => x.id !== it.id);
     render(); queueSave(true);
@@ -466,7 +532,7 @@ function renderLog(){
       const data = dataByDay[d];
       if(!data) return;
       const norm = normalize(data);
-      if(!norm.items.some(it => it.text && (it.choice || it.note))) return;
+      if(!norm.items.some(it => it.text && (it.choice || it.note || it.status || it.via || it.follow))) return;
       count++;
       const entry = document.createElement('div');
       entry.className = 'log-entry';
@@ -479,7 +545,7 @@ function renderLog(){
         if(!it.text) return;
         const line = document.createElement('div');
         line.className = 'log-item' + (it.choice==='no' ? ' no' : it.choice==='yes' ? ' yes' : '');
-        line.textContent = it.text + '：' + choiceLabel(it.choice) + (it.note ? '（' + it.note + '）' : '');
+        line.textContent = it.text + '：' + replyLabel(it) + (it.note ? '（' + it.note + '）' : '') + (followText(it) ? '\n　↳ ' + followText(it) : '');
         entry.appendChild(line);
       });
       logBody.appendChild(entry);
@@ -535,13 +601,15 @@ async function renderAll(){
 function drawAll(){
   const q = document.getElementById('allSearch').value.trim().toLowerCase();
   const f = document.getElementById('allFilter').value;
+  const sf = document.getElementById('allStatus').value;
   const body = document.getElementById('allBody');
   body.innerHTML = '';
   const rows = allCache.filter(r => {
     if(f === 'yes' && r.choice !== 'yes') return false;
     if(f === 'no' && r.choice !== 'no') return false;
-    if(f === 'none' && r.choice) return false;
-    if(q && (r.text + ' ' + r.note).toLowerCase().indexOf(q) < 0) return false;
+    if(f === 'none' && (r.choice || r.via)) return false;
+    if(sf !== 'all' && (r.status || 'unset') !== sf) return false;
+    if(q && (r.text + ' ' + r.note + ' ' + r.follow + ' ' + r.via).toLowerCase().indexOf(q) < 0) return false;
     return true;
   });
   document.getElementById('allCount').textContent = '共 ' + rows.length + ' 筆項目（依日期由新到舊）';
@@ -556,11 +624,12 @@ function drawAll(){
     const dt = document.createElement('span'); dt.textContent = r.date.replace(/-/g,'/');
     const bd = document.createElement('span');
     bd.className = 'badge' + (r.choice ? ' ' + r.choice : '');
-    bd.textContent = choiceLabel(r.choice);
+    bd.textContent = replyLabel(r);
     top.appendChild(dt); top.appendChild(bd);
     const tx = document.createElement('div'); tx.className = 'all-text'; tx.textContent = r.text;
     row.appendChild(top); row.appendChild(tx);
     if(r.note){ const n = document.createElement('div'); n.className = 'all-note'; n.textContent = '備註：' + r.note; row.appendChild(n); }
+    if(followText(r)){ const fl = document.createElement('div'); fl.className = 'all-follow'; fl.textContent = followText(r); row.appendChild(fl); }
     row.title = '點擊回到該日確認頁面';
     row.addEventListener('click', () => {
       showTab('daily');
@@ -577,6 +646,7 @@ function drawAll(){
 }
 document.getElementById('allSearch').addEventListener('input', drawAll);
 document.getElementById('allFilter').addEventListener('change', drawAll);
+document.getElementById('allStatus').addEventListener('change', drawAll);
 
 let delCache = [];
 async function renderDel(){
@@ -602,11 +672,12 @@ async function renderDel(){
     dt.textContent = '原日期 ' + r.date.replace(/-/g,'/') + (t ? '　刪除於 ' + t.getFullYear()+'/'+pad(t.getMonth()+1)+'/'+pad(t.getDate())+' '+pad(t.getHours())+':'+pad(t.getMinutes()) : '');
     const bd = document.createElement('span');
     bd.className = 'badge' + (r.choice ? ' ' + r.choice : '');
-    bd.textContent = choiceLabel(r.choice);
+    bd.textContent = replyLabel(r);
     top.appendChild(dt); top.appendChild(bd);
     const tx = document.createElement('div'); tx.className = 'all-text'; tx.textContent = r.text || '（空白項目）';
     row.appendChild(top); row.appendChild(tx);
     if(r.note){ const n = document.createElement('div'); n.className = 'all-note'; n.textContent = '備註：' + r.note; row.appendChild(n); }
+    if(followText(r)){ const fl = document.createElement('div'); fl.className = 'all-follow'; fl.textContent = followText(r); row.appendChild(fl); }
     const btn = document.createElement('button');
     btn.className = 'restore-btn'; btn.textContent = '還原';
     btn.addEventListener('click', () => restoreItem(r));
@@ -619,7 +690,7 @@ async function restoreItem(r){
   if(!confirm('要把這項還原到 ' + r.date.replace(/-/g,'/') + ' 嗎？')) return;
   const move = (st) => {
     st.deleted = (st.deleted || []).filter(x => x.id !== r.id);
-    st.items.push({ id: r.id, text: r.text, choice: r.choice, note: r.note });
+    st.items.push({ id: r.id, text: r.text, choice: r.choice, note: r.note, ...followOf(r) });
   };
   if(r.date === currentDate){
     move(state); render(); queueSave(true);
@@ -659,7 +730,7 @@ document.getElementById('tabAll').addEventListener('click', () => showTab('all')
 document.getElementById('tabDel').addEventListener('click', () => showTab('del'));
 
 document.getElementById('addItemBtn').addEventListener('click', () => {
-  state.items.push({ id: uid(), text:'', choice:null, note:'' });
+  state.items.push({ id: uid(), text:'', choice:null, note:'', ...followOf({}) });
   render();
   const els = itemsBody.querySelectorAll('.item-input');
   if(els.length) els[els.length-1].focus();
@@ -676,9 +747,9 @@ document.getElementById('copyPrevBtn').addEventListener('click', async () => {
   if(!data){ statusMsg.textContent = prev + ' 沒有資料可沿用。'; return; }
   const prevItems = normalize(data).items.filter(it => it.text);
   if(!prevItems.length){ statusMsg.textContent = prev + ' 沒有項目可沿用。'; return; }
-  prevItems.forEach(it => state.items.push({ id: uid(), text: it.text, choice:null, note:'' }));
+  prevItems.forEach(it => state.items.push({ id: uid(), text: it.text, choice:null, note:'', ...followOf({}) }));
   render(); queueSave(true);
-  statusMsg.textContent = '已沿用 ' + prev + ' 的 ' + prevItems.length + ' 個項目（勾選與備註未帶入）。';
+  statusMsg.textContent = '已沿用 ' + prev + ' 的 ' + prevItems.length + ' 個項目（勾選、備註與後續處理未帶入）。';
 });
 
 document.getElementById('prevDay').addEventListener('click', () => switchDay(shiftDate(currentDate,-1)));
